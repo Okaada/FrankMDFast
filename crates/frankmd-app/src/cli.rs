@@ -181,7 +181,10 @@ mod tests {
         let path = |url| file_url_path(url);
         assert_eq!(path("file:///u/a.md"), Some("/u/a.md".into()));
         assert_eq!(path("file:///u/my%20note.md"), Some("/u/my note.md".into()));
-        assert_eq!(path("file:///u/li%C3%A7%C3%A3o.md"), Some("/u/lição.md".into()));
+        assert_eq!(
+            path("file:///u/li%C3%A7%C3%A3o.md"),
+            Some("/u/lição.md".into())
+        );
         assert_eq!(path("file://localhost/u/a.md"), Some("/u/a.md".into()));
         assert_eq!(path("https://example.com/a.md"), None);
         assert_eq!(path("file://host/u/a.md"), None);
