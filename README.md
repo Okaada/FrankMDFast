@@ -27,6 +27,7 @@ need a desktop app. Both work on the same notes folder and `.fed` file. The comm
 Download the package for your system from [Releases](https://github.com/akitaonrails/FrankMDFast/releases):
 the AppImage or tarball on Linux, the DMG on macOS, the installer or zip on Windows.
 On Arch Linux: `yay -S frankmdfast-bin`.
+On macOS, right-click a `.md` file in Finder and choose **Open With → FrankMDFast**.
 
 ## Status
 

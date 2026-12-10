@@ -45,7 +45,9 @@ pub(crate) mod app_fs {
     }
 }
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use clap::Parser as _;
@@ -103,31 +105,23 @@ pub fn run() -> anyhow::Result<()> {
     let reopen = (ctx.clone(), launch.clone());
     let app = gpui_kit::application().with_assets(assets::FrankAssets);
     app.on_reopen(move |cx| reopen.0.open(reopen.1.clone(), cx));
-    // macOS "Open With" (Finder double-click) sends the file as an Apple
-    // Event, never in argv; queue it like a forwarded second instance.
+    // Finder can send document events before GPUI runs the startup callback.
+    let startup_documents = Rc::new(RefCell::new(Some(Vec::new())));
+    let url_documents = Rc::clone(&startup_documents);
     let (url_notes, url_home) = (notes_path, ctx.home.clone());
     app.on_open_urls(move |urls| {
-        for path in urls.iter().filter_map(|url| cli::file_url_path(url)) {
-            let _ = url_tx.send_blocking(cli::resolve_launch(
-                Some(&path),
-                &cwd,
-                url_notes.as_deref(),
-                url_home.as_deref(),
-            ));
+        for path in urls.iter().filter_map(|url| cli::finder_note_path(url)) {
+            let launch =
+                cli::resolve_launch(Some(&path), &cwd, url_notes.as_deref(), url_home.as_deref());
+            if let Some(documents) = url_documents.borrow_mut().as_mut() {
+                documents.push(launch);
+            } else {
+                let _ = url_tx.send_blocking(launch);
+            }
         }
     });
-    let default_launch = cli.path.is_none();
+    let explicit_path = cli.path.is_some();
     app.run(move |cx| {
-        // A Finder launch delivers its file before the app finishes
-        // launching: open that instead of the default vault, not next to it.
-        let launch = match rx.try_recv() {
-            Ok(first) if default_launch => first,
-            Ok(first) => {
-                ctx.open(first, cx);
-                launch
-            }
-            Err(_) => launch,
-        };
         gpui_kit::init(cx);
         cx.set_global(bridge::theme::SystemFonts {
             ui: ui_font.map(Into::into),
@@ -147,7 +141,10 @@ pub fn run() -> anyhow::Result<()> {
             disabled: false,
         }]);
         cx.activate(true);
-        ctx.open(launch, cx);
+        let documents = startup_documents.borrow_mut().take().unwrap_or_default();
+        for launch in initial_launches(launch, explicit_path, documents) {
+            ctx.open(launch, cx);
+        }
         let ctx = ctx.clone();
         cx.spawn(async move |cx| {
             while let Ok(launch) = rx.recv().await {
@@ -157,6 +154,18 @@ pub fn run() -> anyhow::Result<()> {
         .detach();
     });
     Ok(())
+}
+
+/// An explicit path takes priority. Finder documents replace the default launch.
+fn initial_launches(
+    launch: cli::Launch,
+    explicit_path: bool,
+    mut documents: Vec<cli::Launch>,
+) -> Vec<cli::Launch> {
+    if explicit_path || documents.is_empty() {
+        documents.insert(0, launch);
+    }
+    documents
 }
 
 /// What every window of this process shares.
@@ -238,4 +247,34 @@ fn init_tracing() {
     use tracing_subscriber::{EnvFilter, fmt};
     let filter = EnvFilter::try_from_env("FRANKMD_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = fmt().with_env_filter(filter).try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{cli, initial_launches};
+
+    #[test]
+    fn finder_documents_replace_only_the_default_launch() {
+        let resolve = |path| cli::resolve_launch(path, Path::new("/"), None, None);
+        let default = resolve(None);
+        let explicit = resolve(Some(Path::new("/vault")));
+        let first = resolve(Some(Path::new("/first/a.md")));
+        let second = resolve(Some(Path::new("/second/b.md")));
+        let documents = vec![first.clone(), second.clone()];
+
+        assert_eq!(
+            initial_launches(default.clone(), false, Vec::new()),
+            vec![default.clone()]
+        );
+        assert_eq!(
+            initial_launches(default, false, documents.clone()),
+            vec![first.clone(), second.clone()]
+        );
+        assert_eq!(
+            initial_launches(explicit.clone(), true, documents),
+            vec![explicit, first, second]
+        );
+    }
 }

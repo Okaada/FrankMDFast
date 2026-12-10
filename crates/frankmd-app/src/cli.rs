@@ -83,13 +83,15 @@ pub fn resolve_launch(
     }
 }
 
-/// Path of a `file://` URL as macOS hands it to `application:openURLs:`
-/// (Finder "Open With" sends the file there, not in `argv`).
-pub fn file_url_path(url: &str) -> Option<PathBuf> {
+/// Resolve a local Markdown note URL from Finder's `application:openURLs:`.
+pub(crate) fn finder_note_path(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix("file://")?;
     let path = path.strip_prefix("localhost").unwrap_or(path);
-    path.starts_with('/')
-        .then(|| PathBuf::from(crate::preview::links::percent_decode(path)))
+    if !path.starts_with('/') || path.contains(['?', '#']) {
+        return None;
+    }
+    let path = crate::preview::links::percent_decode(path);
+    (path.ends_with(".md") && !path.contains('\0')).then(|| PathBuf::from(path))
 }
 
 /// Socket of the primary instance (`$XDG_RUNTIME_DIR/frankmdfast.sock`).
@@ -177,17 +179,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_urls_become_paths() {
-        let path = |url| file_url_path(url);
+    fn finder_urls_open_only_supported_local_notes() {
+        let path = finder_note_path;
         assert_eq!(path("file:///u/a.md"), Some("/u/a.md".into()));
         assert_eq!(path("file:///u/my%20note.md"), Some("/u/my note.md".into()));
         assert_eq!(
             path("file:///u/li%C3%A7%C3%A3o.md"),
             Some("/u/lição.md".into())
         );
+        assert_eq!(path("file:///u/a%23b%3F.md"), Some("/u/a#b?.md".into()));
         assert_eq!(path("file://localhost/u/a.md"), Some("/u/a.md".into()));
         assert_eq!(path("https://example.com/a.md"), None);
         assert_eq!(path("file://host/u/a.md"), None);
+        assert_eq!(path("file:///u/a.md#fragment"), None);
+        assert_eq!(path("file:///u/a.md?query"), None);
+        assert_eq!(path("file:///u/a%00.md"), None);
+        assert_eq!(path("file:///u/a.markdown"), None);
     }
 
     #[test]
